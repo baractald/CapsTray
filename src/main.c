@@ -34,7 +34,7 @@
 #define IDM_THEME_MENU  1901
 #define IDM_LANG_MENU   1902
 
-#define APP_VERSION L"1.0.2"
+#define APP_VERSION L"1.0.4"
 
 #define SETTINGS_KEY L"Software\\CapsTray"
 #define SETTINGS_THEME_VALUE L"ThemeOverride"
@@ -204,9 +204,8 @@ static void apply_language(void) {
 }
 
 static bool is_caps_on(void) {
-    /* GetKeyState reads the toggle bit (low-order). This tray thread doesn't
-       receive keyboard input, so sync keyboard state with the foreground thread
-       to avoid stale Caps Lock state on Windows 10. */
+    /* Read toggle bit. This hidden message-loop thread may have stale keyboard
+       state on Win10, so sync with the foreground input thread before reading. */
     HWND fg = GetForegroundWindow();
     DWORD myTid = GetCurrentThreadId();
     DWORD fgTid = fg ? GetWindowThreadProcessId(fg, NULL) : 0;
@@ -720,7 +719,7 @@ static void prepare_nid(void) {
     g_nid.cbSize = sizeof(g_nid);
     g_nid.hWnd = g_hwnd;
     g_nid.uID = 1;
-    g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+    g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAYICON;
     g_nid.hIcon = g_hIcon;
     update_tooltip(g_lastCapsOn);
@@ -762,7 +761,9 @@ static void add_or_update_tray_icon(bool forceRecreate) {
 
     prepare_nid();
     if (!Shell_NotifyIconW(NIM_MODIFY, &g_nid)) {
-        /* Tray icon was lost/stale; mark missing and let timer re-add. */
+        /* Icon missing/stale. Mark not added; next timer tick will re-add.
+           Do not delete+add in the same tick: on Win10 this can make the icon
+           disappear when hovering. */
         g_nidAdded = false;
     }
 }
