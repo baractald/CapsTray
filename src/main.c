@@ -28,9 +28,13 @@
 #define IDM_LANG_ZH   1203
 #define IDM_LANG_JA   1204
 
+#define IDM_ABOUT     1301
+
 /* Synthetic IDs for owner-drawn popup/title items (no command) */
 #define IDM_THEME_MENU  1901
 #define IDM_LANG_MENU   1902
+
+#define APP_VERSION L"1.0.2"
 
 #define SETTINGS_KEY L"Software\\CapsTray"
 #define SETTINGS_THEME_VALUE L"ThemeOverride"
@@ -75,6 +79,9 @@ typedef struct {
     const wchar_t *lang_en;
     const wchar_t *lang_zh;
     const wchar_t *lang_ja;
+    const wchar_t *about;
+    const wchar_t *about_title;
+    const wchar_t *about_text;
     const wchar_t *exit_app;
     const wchar_t *tip_on;
     const wchar_t *tip_off;
@@ -93,6 +100,9 @@ static const UiStrings g_ui_en = {
     L"\x4E2D\x6587",
     /* 日本語 */
     L"\x65E5\x672C\x8A9E",
+    L"About...",
+    L"About CapsTray",
+    L"CapsTray\r\nVersion " APP_VERSION L"\r\n\r\nCaps Lock tray indicator for Windows.",
     L"Exit",
     L"Caps Lock: ON",
     L"Caps Lock: OFF"
@@ -116,6 +126,12 @@ static const UiStrings g_ui_zh = {
     L"English",
     L"\x4E2D\x6587",
     L"\x65E5\x672C\x8A9E",
+    /* 关于... */
+    L"\x5173\x4E8E...",
+    /* 关于 CapsTray */
+    L"\x5173\x4E8E CapsTray",
+    /* CapsTray / 版本 ... */
+    L"CapsTray\r\n\x7248\x672C " APP_VERSION L"\r\n\r\nWindows Caps Lock \x6258\x76D8\x6307\x793A\x5668\x3002",
     /* 退出 */
     L"\x9000\x51FA",
     /* 大写锁定：开 */
@@ -142,6 +158,11 @@ static const UiStrings g_ui_ja = {
     L"English",
     L"\x4E2D\x6587",
     L"\x65E5\x672C\x8A9E",
+    /* バージョン情報... */
+    L"\x30D0\x30FC\x30B8\x30E7\x30F3\x60C5\x5831...",
+    /* CapsTray について */
+    L"CapsTray \x306B\x3064\x3044\x3066",
+    L"CapsTray\r\n\x30D0\x30FC\x30B8\x30E7\x30F3 " APP_VERSION L"\r\n\r\nWindows \x7528 Caps Lock \x30C8\x30EC\x30A4\x8868\x793A\x30C4\x30FC\x30EB\x3002",
     /* 終了 */
     L"\x7D42\x4E86",
     /* Caps Lock: オン */
@@ -149,7 +170,6 @@ static const UiStrings g_ui_ja = {
     /* Caps Lock: オフ */
     L"Caps Lock: \x30AA\x30D5"
 };
-
 static const UiStrings *g_ui = &g_ui_en;
 static UiLanguage g_uiLang = UI_LANG_EN;
 
@@ -358,6 +378,7 @@ static const wchar_t *menu_item_text(UINT id) {
     case IDM_LANG_EN:     return g_ui->lang_en;
     case IDM_LANG_ZH:     return g_ui->lang_zh;
     case IDM_LANG_JA:     return g_ui->lang_ja;
+    case IDM_ABOUT:       return g_ui->about;
     case IDM_EXIT:        return g_ui->exit_app;
     default:              return L"";
     }
@@ -821,6 +842,8 @@ static void show_context_menu(HWND hwnd) {
     AppendMenuW(menu, MF_POPUP | MF_OWNERDRAW, (UINT_PTR)langMenu, (LPCWSTR)(UINT_PTR)IDM_LANG_MENU);
 
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_OWNERDRAW, IDM_ABOUT, (LPCWSTR)(UINT_PTR)IDM_ABOUT);
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_OWNERDRAW, IDM_EXIT, (LPCWSTR)(UINT_PTR)IDM_EXIT);
 
     /* Required to make menu dismiss properly */
@@ -887,6 +910,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         switch (LOWORD(wParam)) {
         case IDM_AUTOSTART:
             set_autostart(!is_autostart_enabled());
+            return 0;
+        case IDM_ABOUT:
+            MessageBoxW(hwnd, g_ui->about_text, g_ui->about_title, MB_OK | MB_ICONINFORMATION);
             return 0;
         case IDM_EXIT:
             DestroyWindow(hwnd);

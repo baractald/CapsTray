@@ -19,8 +19,8 @@ IDI_CAPS_ON_LIGHT  ICON "caps_on_light.ico"
 IDI_CAPS_OFF_LIGHT ICON "caps_off_light.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION 1,0,2,0
+ PRODUCTVERSION 1,0,2,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -33,11 +33,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "CapsTray"
             VALUE "FileDescription", "Caps Lock tray indicator"
-            VALUE "FileVersion", "1.0.0.0"
+            VALUE "FileVersion", "1.0.2.0"
             VALUE "InternalName", "capstray"
             VALUE "OriginalFilename", "capstray-x64.exe"
             VALUE "ProductName", "CapsTray"
-            VALUE "ProductVersion", "1.0.0.0"
+            VALUE "ProductVersion", "1.0.2.0"
         END
     END
     BLOCK "VarFileInfo"

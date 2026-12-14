@@ -18,6 +18,7 @@ A small, zero-dependency Windows tray indicator for **Caps Lock** state.
   - `Start with Windows` / `开机自启` (toggle)
   - `Icon color` submenu: Auto (follow system) / Light taskbar / Dark taskbar
   - `Language` submenu: Auto (follow system) / English / 中文 / 日本語
+  - `About...` (shows version)
   - `Exit`
 
 The tray icon is restored automatically after Explorer restarts (`TaskbarCreated`).
