@@ -16,6 +16,28 @@
 #define TIMER_ID 1
 #define TIMER_INTERVAL_MS 100
 
+#ifndef WM_WTSSESSION_CHANGE
+#define WM_WTSSESSION_CHANGE 0x02B1
+#endif
+#ifndef NOTIFY_FOR_THIS_SESSION
+#define NOTIFY_FOR_THIS_SESSION 0
+#endif
+#ifndef WTS_CONSOLE_CONNECT
+#define WTS_CONSOLE_CONNECT 0x1
+#endif
+#ifndef WTS_REMOTE_CONNECT
+#define WTS_REMOTE_CONNECT 0x3
+#endif
+#ifndef WTS_SESSION_LOGON
+#define WTS_SESSION_LOGON 0x5
+#endif
+#ifndef WTS_SESSION_UNLOCK
+#define WTS_SESSION_UNLOCK 0x8
+#endif
+#ifndef MSGFLT_ALLOW
+#define MSGFLT_ALLOW 1
+#endif
+
 #define IDM_AUTOSTART 1001
 #define IDM_EXIT 1002
 
@@ -34,7 +56,7 @@
 #define IDM_THEME_MENU  1901
 #define IDM_LANG_MENU   1902
 
-#define APP_VERSION L"1.0.4"
+#define APP_VERSION L"1.0.5"
 
 #define SETTINGS_KEY L"Software\\CapsTray"
 #define SETTINGS_THEME_VALUE L"ThemeOverride"
@@ -53,6 +75,8 @@ static HICON g_iconOnDark = NULL;
 static HICON g_iconOffDark = NULL;
 static HICON g_iconOnLight = NULL;
 static HICON g_iconOffLight = NULL;
+static HMODULE g_wtsapi32 = NULL;
+static bool g_wtsRegistered = false;
 static UINT g_uTaskbarCreated = 0;
 static bool g_lastCapsOn = false;
 static bool g_lastLightTheme = false;
@@ -204,21 +228,10 @@ static void apply_language(void) {
 }
 
 static bool is_caps_on(void) {
-    /* Read toggle bit. This hidden message-loop thread may have stale keyboard
-       state on Win10, so sync with the foreground input thread before reading. */
-    HWND fg = GetForegroundWindow();
-    DWORD myTid = GetCurrentThreadId();
-    DWORD fgTid = fg ? GetWindowThreadProcessId(fg, NULL) : 0;
-    SHORT state;
-    BOOL attached = FALSE;
-    if (fgTid && fgTid != myTid) {
-        attached = AttachThreadInput(myTid, fgTid, TRUE);
-    }
-    state = GetKeyState(VK_CAPITAL);
-    if (attached) {
-        AttachThreadInput(myTid, fgTid, FALSE);
-    }
-    return (state & 0x0001) != 0;
+    /* Low-order bit of GetKeyState is the toggle state (1 = ON, 0 = OFF).
+       Note: GetAsyncKeyState's low-order bit only indicates whether the key was
+       pressed since the previous call, not the Caps Lock toggle state. */
+    return (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
 }
 
 static bool is_light_theme(void) {
@@ -546,12 +559,6 @@ static UINT get_icon_dpi(HWND hwnd) {
     return dpi ? dpi : 96;
 }
 
-
-
-
-
-
-
 static int get_icon_size_for_dpi(UINT dpi, int metric) {
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
     if (user32) {
@@ -614,6 +621,48 @@ static void enable_dpi_awareness(void) {
     }
 }
 
+static void allow_taskbar_created_message(HWND hwnd, UINT msg) {
+    if (!hwnd || !msg) return;
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (!user32) return;
+    typedef BOOL (WINAPI *ChangeWindowMessageFilterEx_t)(HWND, UINT, DWORD, void *);
+    ChangeWindowMessageFilterEx_t pFilterEx =
+        (ChangeWindowMessageFilterEx_t)(void*)GetProcAddress(user32, "ChangeWindowMessageFilterEx");
+    if (pFilterEx) {
+        pFilterEx(hwnd, msg, MSGFLT_ALLOW, NULL);
+    }
+}
+
+static void register_session_notifications(HWND hwnd) {
+    if (!hwnd || g_wtsRegistered) return;
+    if (!g_wtsapi32) {
+        g_wtsapi32 = LoadLibraryW(L"wtsapi32.dll");
+    }
+    if (!g_wtsapi32) return;
+    typedef BOOL (WINAPI *WTSRegisterSessionNotification_t)(HWND, DWORD);
+    WTSRegisterSessionNotification_t pReg =
+        (WTSRegisterSessionNotification_t)(void*)GetProcAddress(g_wtsapi32, "WTSRegisterSessionNotification");
+    if (pReg && pReg(hwnd, NOTIFY_FOR_THIS_SESSION)) {
+        g_wtsRegistered = true;
+    }
+}
+
+static void unregister_session_notifications(HWND hwnd) {
+    if (g_wtsRegistered && g_wtsapi32 && hwnd) {
+        typedef BOOL (WINAPI *WTSUnRegisterSessionNotification_t)(HWND);
+        WTSUnRegisterSessionNotification_t pUnreg =
+            (WTSUnRegisterSessionNotification_t)(void*)GetProcAddress(g_wtsapi32, "WTSUnRegisterSessionNotification");
+        if (pUnreg) {
+            pUnreg(hwnd);
+        }
+    }
+    g_wtsRegistered = false;
+    if (g_wtsapi32) {
+        FreeLibrary(g_wtsapi32);
+        g_wtsapi32 = NULL;
+    }
+}
+
 static HICON load_icon_for_dpi(int iconId, UINT dpi) {
     int cx = get_icon_size_for_dpi(dpi, SM_CXSMICON);
     int cy = get_icon_size_for_dpi(dpi, SM_CYSMICON);
@@ -657,12 +706,17 @@ static HICON load_icon_for_dpi(int iconId, UINT dpi) {
     return h;
 }
 
-static void load_tray_icons(UINT dpi) {
-    /* Reload icons sized for current DPI. */
+static void destroy_tray_icons(void) {
     if (g_iconOnDark)   { DestroyIcon(g_iconOnDark);   g_iconOnDark = NULL; }
     if (g_iconOffDark)  { DestroyIcon(g_iconOffDark);  g_iconOffDark = NULL; }
     if (g_iconOnLight)  { DestroyIcon(g_iconOnLight);  g_iconOnLight = NULL; }
     if (g_iconOffLight) { DestroyIcon(g_iconOffLight); g_iconOffLight = NULL; }
+    g_hIcon = NULL;
+}
+
+static void load_tray_icons(UINT dpi) {
+    /* Reload icons sized for current DPI. */
+    destroy_tray_icons();
     g_iconOnDark   = load_icon_for_dpi(IDI_CAPS_ON_DARK, dpi);
     g_iconOffDark  = load_icon_for_dpi(IDI_CAPS_OFF_DARK, dpi);
     g_iconOnLight  = load_icon_for_dpi(IDI_CAPS_ON_LIGHT, dpi);
@@ -726,6 +780,10 @@ static void prepare_nid(void) {
 }
 
 static void remove_tray_icon(void) {
+    if (!g_hwnd) {
+        g_nidAdded = false;
+        return;
+    }
     NOTIFYICONDATAW nid;
     ZeroMemory(&nid, sizeof(nid));
     nid.cbSize = sizeof(nid);
@@ -736,6 +794,22 @@ static void remove_tray_icon(void) {
 }
 
 static bool try_add_tray_icon(void) {
+    if (!g_hwnd) {
+        g_nidAdded = false;
+        return false;
+    }
+    prepare_nid();
+    if (Shell_NotifyIconW(NIM_ADD, &g_nid)) {
+        g_nidAdded = true;
+        return true;
+    }
+    /* If a stale shell entry exists for this hwnd+id, NIM_ADD can fail.
+       Try modify first; if that fails, recreate cleanly. */
+    if (Shell_NotifyIconW(NIM_MODIFY, &g_nid)) {
+        g_nidAdded = true;
+        return true;
+    }
+    remove_tray_icon();
     prepare_nid();
     if (Shell_NotifyIconW(NIM_ADD, &g_nid)) {
         g_nidAdded = true;
@@ -746,8 +820,12 @@ static bool try_add_tray_icon(void) {
 }
 
 static void add_or_update_tray_icon(bool forceRecreate) {
+    if (!g_hwnd) {
+        g_nidAdded = false;
+        return;
+    }
     if (forceRecreate) {
-        /* Re-create the icon (used on TaskbarCreated). */
+        /* Re-create the icon (used on TaskbarCreated / RDP reconnect). */
         remove_tray_icon();
         try_add_tray_icon();
         return;
@@ -761,14 +839,16 @@ static void add_or_update_tray_icon(bool forceRecreate) {
 
     prepare_nid();
     if (!Shell_NotifyIconW(NIM_MODIFY, &g_nid)) {
-        /* Icon missing/stale. Mark not added; next timer tick will re-add.
-           Do not delete+add in the same tick: on Win10 this can make the icon
-           disappear when hovering. */
-        g_nidAdded = false;
+        /* Icon missing/stale. Delete stale entry now (so NIM_ADD can succeed next
+           tick) and let the next timer tick re-add it cleanly. */
+        remove_tray_icon();
     }
 }
 
 static void refresh_icon(bool force) {
+    if (!g_hwnd) {
+        return;
+    }
     bool capsOn = is_caps_on();
     bool lightTheme = effective_light_theme();
     UINT dpi = get_icon_dpi(g_hwnd);
@@ -857,7 +937,12 @@ static void show_context_menu(HWND hwnd) {
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_CREATE:
+        /* CreateWindowExW sends WM_CREATE before returning to g_hwnd.
+           Assign g_hwnd here so NIM_ADD never registers a NULL-HWND ghost icon. */
+        g_hwnd = hwnd;
         g_uTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+        allow_taskbar_created_message(hwnd, g_uTaskbarCreated);
+        register_session_notifications(hwnd);
         SetTimer(hwnd, TIMER_ID, TIMER_INTERVAL_MS, NULL);
         /* Force initial add so the icon appears immediately on startup. */
         g_nidAdded = false;
@@ -887,7 +972,20 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         return 0;
 
     case WM_DPICHANGED:
+    case WM_DISPLAYCHANGE:
         refresh_icon(true);
+        return 0;
+
+    case WM_WTSSESSION_CHANGE:
+        /* Recreate/refresh tray icon on RDP reconnect or session unlock. */
+        if (wParam == WTS_REMOTE_CONNECT ||
+            wParam == WTS_CONSOLE_CONNECT ||
+            wParam == WTS_SESSION_LOGON ||
+            wParam == WTS_SESSION_UNLOCK) {
+            remove_tray_icon();
+            g_hasState = false;
+            refresh_icon(true);
+        }
         return 0;
 
     case WM_TRAYICON:
@@ -984,15 +1082,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 
     case WM_DESTROY:
         KillTimer(hwnd, TIMER_ID);
+        unregister_session_notifications(hwnd);
         remove_tray_icon();
-        if (g_hIcon) {
-            DestroyIcon(g_hIcon);
-            g_hIcon = NULL;
-        }
+        destroy_tray_icons();
         if (g_menuFont) {
             DeleteObject(g_menuFont);
             g_menuFont = NULL;
         }
+        g_hwnd = NULL;
         PostQuitMessage(0);
         return 0;
 
@@ -1062,7 +1159,3 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
     if (hMutex) CloseHandle(hMutex);
     return (int)msg.wParam;
 }
-
-
-
-
