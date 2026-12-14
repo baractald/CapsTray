@@ -184,24 +184,22 @@ static void apply_language(void) {
 }
 
 static bool is_caps_on(void) {
-    /* GetKeyState's low-order bit is the toggle state, but keyboard state is
-       per-thread. This background tray thread does not receive the keyboard
-       messages that toggle Caps Lock, so sync with the foreground thread first. */
+    /* GetKeyState reads the toggle bit (low-order). This tray thread doesn't
+       receive keyboard input, so sync keyboard state with the foreground thread
+       to avoid stale Caps Lock state on Windows 10. */
     HWND fg = GetForegroundWindow();
     DWORD myTid = GetCurrentThreadId();
-    DWORD fgTid = 0;
-    if (fg) {
-        fgTid = GetWindowThreadProcessId(fg, NULL);
-    }
-
+    DWORD fgTid = fg ? GetWindowThreadProcessId(fg, NULL) : 0;
+    SHORT state;
+    BOOL attached = FALSE;
     if (fgTid && fgTid != myTid) {
-        AttachThreadInput(myTid, fgTid, TRUE);
-        SHORT state = GetKeyState(VK_CAPITAL);
-        AttachThreadInput(myTid, fgTid, FALSE);
-        return (state & 0x0001) != 0;
+        attached = AttachThreadInput(myTid, fgTid, TRUE);
     }
-
-    return (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+    state = GetKeyState(VK_CAPITAL);
+    if (attached) {
+        AttachThreadInput(myTid, fgTid, FALSE);
+    }
+    return (state & 0x0001) != 0;
 }
 
 static bool is_light_theme(void) {
@@ -736,16 +734,15 @@ static void add_or_update_tray_icon(bool forceRecreate) {
     }
 
     if (!g_nidAdded) {
-        /* Try add; timer will retry if shell isn't ready. */
+        /* Try add; timer will retry if shell isn't ready. Avoid delete-spam. */
         try_add_tray_icon();
         return;
     }
 
     prepare_nid();
     if (!Shell_NotifyIconW(NIM_MODIFY, &g_nid)) {
-        /* Tray icon was lost/stale; recreate once. */
-        remove_tray_icon();
-        try_add_tray_icon();
+        /* Tray icon was lost/stale; mark missing and let timer re-add. */
+        g_nidAdded = false;
     }
 }
 
@@ -974,11 +971,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 
     default:
         if (msg != 0 && msg == g_uTaskbarCreated) {
-            /* Explorer restarted - re-add tray icon */
-            g_nidAdded = false;
+            /* Explorer restarted - re-add tray icon cleanly. */
+            remove_tray_icon();
             g_hasState = false;
             refresh_icon(true);
-            add_or_update_tray_icon(true);
             return 0;
         }
         break;
@@ -991,11 +987,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
     (void)pCmdLine;
     (void)nCmdShow;
 
-    enable_dpi_awareness();
-    load_theme_override();
-    load_lang_override();
-    apply_language();
-
+    /* Single-instance guard first to avoid duplicate processes/icons. */
     HANDLE hMutex = CreateMutexW(NULL, TRUE, MUTEX_NAME);
     if (!hMutex) {
         return 1;
@@ -1004,6 +996,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
         CloseHandle(hMutex);
         return 0;
     }
+
+    enable_dpi_awareness();
+    load_theme_override();
+    load_lang_override();
+    apply_language();
 
     WNDCLASSEXW wc;
     ZeroMemory(&wc, sizeof(wc));
