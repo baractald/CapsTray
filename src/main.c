@@ -184,7 +184,10 @@ static void apply_language(void) {
 }
 
 static bool is_caps_on(void) {
-    return (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+    /* Low-order bit is the toggle state. GetAsyncKeyState works reliably for a
+       background polling thread (GetKeyState can be stale when this thread never
+       receives the keyboard messages that toggle Caps Lock). */
+    return (GetAsyncKeyState(VK_CAPITAL) & 0x0001) != 0;
 }
 
 static bool is_light_theme(void) {
@@ -703,9 +706,6 @@ static void remove_tray_icon(void) {
 static bool try_add_tray_icon(void) {
     prepare_nid();
     if (Shell_NotifyIconW(NIM_ADD, &g_nid)) {
-        /* NIM_SETVERSION makes tooltip behavior consistent on older shells. */
-        g_nid.uVersion = NOTIFYICON_VERSION_4;
-        Shell_NotifyIconW(NIM_SETVERSION, &g_nid);
         g_nidAdded = true;
         return true;
     }
@@ -713,24 +713,23 @@ static bool try_add_tray_icon(void) {
     return false;
 }
 
-static void add_or_update_tray_icon(bool forceAdd) {
-    if (!g_nidAdded) {
-        /* Clean up any stale shell-side icon for this hwnd/id, then add. */
+static void add_or_update_tray_icon(bool forceRecreate) {
+    if (forceRecreate) {
+        /* Re-create the icon (used on TaskbarCreated). */
         remove_tray_icon();
         try_add_tray_icon();
         return;
     }
 
-    if (forceAdd) {
-        /* Re-create the icon (used on TaskbarCreated / recovery). */
-        remove_tray_icon();
+    if (!g_nidAdded) {
+        /* Try add; timer will retry if shell isn't ready. */
         try_add_tray_icon();
         return;
     }
 
     prepare_nid();
     if (!Shell_NotifyIconW(NIM_MODIFY, &g_nid)) {
-        /* Tray may have been lost (explorer restart); re-add cleanly. */
+        /* Tray icon was lost/stale; recreate once. */
         remove_tray_icon();
         try_add_tray_icon();
     }
@@ -750,22 +749,29 @@ static void refresh_icon(bool force) {
         load_tray_icons(dpi);
     }
 
-    if (!force && g_hasState && capsOn == g_lastCapsOn && lightTheme == g_lastLightTheme && !dpiChanged) {
+    bool stateChanged = (!g_hasState || capsOn != g_lastCapsOn || lightTheme != g_lastLightTheme || dpiChanged);
+
+    if (force || stateChanged) {
+        HICON icon = pick_icon(capsOn, lightTheme);
+        if (!icon) {
+            return;
+        }
+
+        g_hIcon = icon; /* owned by load_tray_icons; do not DestroyIcon here */
+        g_lastCapsOn = capsOn;
+        g_lastLightTheme = lightTheme;
+        g_lastDpi = dpi;
+        g_hasState = true;
+
+        /* State/icon changed (or first run): ensure icon exists/updated. */
+        add_or_update_tray_icon(false);
         return;
     }
 
-    HICON icon = pick_icon(capsOn, lightTheme);
-    if (!icon) {
-        return;
+    /* No state change: only retry add if the icon is missing. */
+    if (!g_nidAdded) {
+        add_or_update_tray_icon(false);
     }
-
-    g_hIcon = icon; /* owned by load_tray_icons; do not DestroyIcon here */
-    g_lastCapsOn = capsOn;
-    g_lastLightTheme = lightTheme;
-    g_lastDpi = dpi;
-    g_hasState = true;
-
-    add_or_update_tray_icon(false);
 }
 
 static void show_context_menu(HWND hwnd) {
@@ -975,7 +981,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
     apply_language();
 
     HANDLE hMutex = CreateMutexW(NULL, TRUE, MUTEX_NAME);
-    if (hMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (!hMutex) {
+        return 1;
+    }
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
         CloseHandle(hMutex);
         return 0;
     }
