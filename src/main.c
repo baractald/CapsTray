@@ -184,10 +184,24 @@ static void apply_language(void) {
 }
 
 static bool is_caps_on(void) {
-    /* Low-order bit is the toggle state. GetAsyncKeyState works reliably for a
-       background polling thread (GetKeyState can be stale when this thread never
-       receives the keyboard messages that toggle Caps Lock). */
-    return (GetAsyncKeyState(VK_CAPITAL) & 0x0001) != 0;
+    /* GetKeyState's low-order bit is the toggle state, but keyboard state is
+       per-thread. This background tray thread does not receive the keyboard
+       messages that toggle Caps Lock, so sync with the foreground thread first. */
+    HWND fg = GetForegroundWindow();
+    DWORD myTid = GetCurrentThreadId();
+    DWORD fgTid = 0;
+    if (fg) {
+        fgTid = GetWindowThreadProcessId(fg, NULL);
+    }
+
+    if (fgTid && fgTid != myTid) {
+        AttachThreadInput(myTid, fgTid, TRUE);
+        SHORT state = GetKeyState(VK_CAPITAL);
+        AttachThreadInput(myTid, fgTid, FALSE);
+        return (state & 0x0001) != 0;
+    }
+
+    return (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
 }
 
 static bool is_light_theme(void) {
@@ -962,7 +976,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (msg != 0 && msg == g_uTaskbarCreated) {
             /* Explorer restarted - re-add tray icon */
             g_nidAdded = false;
+            g_hasState = false;
             refresh_icon(true);
+            add_or_update_tray_icon(true);
             return 0;
         }
         break;
