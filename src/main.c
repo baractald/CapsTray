@@ -691,20 +691,21 @@ static void prepare_nid(void) {
 }
 
 static void remove_tray_icon(void) {
-    if (g_nidAdded) {
-        NOTIFYICONDATAW nid;
-        ZeroMemory(&nid, sizeof(nid));
-        nid.cbSize = sizeof(nid);
-        nid.hWnd = g_hwnd;
-        nid.uID = 1;
-        Shell_NotifyIconW(NIM_DELETE, &nid);
-        g_nidAdded = false;
-    }
+    NOTIFYICONDATAW nid;
+    ZeroMemory(&nid, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = g_hwnd;
+    nid.uID = 1;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+    g_nidAdded = false;
 }
 
 static bool try_add_tray_icon(void) {
     prepare_nid();
     if (Shell_NotifyIconW(NIM_ADD, &g_nid)) {
+        /* NIM_SETVERSION makes tooltip behavior consistent on older shells. */
+        g_nid.uVersion = NOTIFYICON_VERSION_4;
+        Shell_NotifyIconW(NIM_SETVERSION, &g_nid);
         g_nidAdded = true;
         return true;
     }
@@ -713,21 +714,24 @@ static bool try_add_tray_icon(void) {
 }
 
 static void add_or_update_tray_icon(bool forceAdd) {
-    if (!g_nidAdded || forceAdd) {
-        /* If previously added with stale state, remove then add to refresh GUID association */
-        if (forceAdd && g_nidAdded) {
-            /* just modify; don't delete to avoid flicker */
-        }
-        if (!g_nidAdded) {
-            try_add_tray_icon();
-            return;
-        }
+    if (!g_nidAdded) {
+        /* Clean up any stale shell-side icon for this hwnd/id, then add. */
+        remove_tray_icon();
+        try_add_tray_icon();
+        return;
+    }
+
+    if (forceAdd) {
+        /* Re-create the icon (used on TaskbarCreated / recovery). */
+        remove_tray_icon();
+        try_add_tray_icon();
+        return;
     }
 
     prepare_nid();
     if (!Shell_NotifyIconW(NIM_MODIFY, &g_nid)) {
-        /* Tray may have been lost (explorer restart); re-add */
-        g_nidAdded = false;
+        /* Tray may have been lost (explorer restart); re-add cleanly. */
+        remove_tray_icon();
         try_add_tray_icon();
     }
 }
@@ -815,6 +819,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         g_uTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
         SetTimer(hwnd, TIMER_ID, TIMER_INTERVAL_MS, NULL);
         /* Force initial add so the icon appears immediately on startup. */
+        g_nidAdded = false;
         g_hasState = false;
         refresh_icon(true);
         return 0;
@@ -823,6 +828,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (wParam == TIMER_ID) {
             /* If explorer wasn't ready at startup, keep retrying until added. */
             if (!g_nidAdded) {
+                g_hasState = false;
                 refresh_icon(true);
             } else {
                 refresh_icon(false);
